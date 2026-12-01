@@ -1,0 +1,110 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "antigravity-swarm-hive",
+  "name": "Antigravity Swarm Hive",
+  "version": "0.1.0",
+  "description": "Read-only pixel-art honeycomb visualizer for Google Antigravity Swarms and subagent runs in Orca: animated Hive stage, thread overview, message board, SVG graph with time-travel replay, GIF export, and live member transcript drawer.",
+  "license": "MIT",
+  "author": {
+    "name": "WuJiahu",
+    "url": "https://github.com/WuJiahu"
+  },
+  "repository": "https://github.com/WuJiahu/antigravity-swarm-hive",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Pixel-art queen and worker bees arranged in a glowing honeycomb cluster"
+  },
+  "screenshots": [
+    {
+      "path": "assets/shot-hive.png",
+      "alt": "Antigravity Swarm Hive pixel honeycomb stage alongside thread overview and live agent transcript drawer",
+      "caption": "Pixel honeycomb stage & live agent transcript inspector",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/shot-graph.png",
+      "alt": "Antigravity Swarm Hive searchable message board alongside interactive SVG topology graph with time-travel replay",
+      "caption": "Filterable message board & SVG graph time-travel replay with GIF export",
+      "theme": "dark"
+    }
+  ],
+  "engines": {
+    "orca": ">=1.4.274"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "capabilities": [
+    { "kind": "agent:read" },
+    { "kind": "workspace:read" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "swarm-hive",
+        "title": "Swarm Hive",
+        "icon": {
+          "path": "M12 2.5L16.5 5.1V10.3L12 12.9L7.5 10.3V5.1ZM7.5 10.3L12 12.9V18.1L7.5 20.7L3 18.1V12.9ZM16.5 10.3L21 12.9V18.1L16.5 20.7L12 18.1V12.9Z",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
+        "entry": "panel/index.html",
+        "ui": "html"
+      }
+    ],
+    "events": [
+      { "on": "agent.status.changed" },
+      { "on": "workspace.changed" }
+    ],
+    "commands": [
+      {
+        "id": "hive.status",
+        "title": "Show Antigravity Swarm Hive Status"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "hive-status",
+        "icon": "layers",
+        "text": "Hive",
+        "tooltip": "Antigravity Swarm Hive live status",
+        "command": "hive.status"
+      }
+    ],
+    "settings": [
+      {
+        "key": "includeSubagents",
+        "title": "Include Subagent Sessions",
+        "description": "Detect standard Antigravity sessions that spawn child agents via invoke_subagent alongside native /swarm sessions.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showRawTab",
+        "title": "Show Raw Tab",
+        "description": "Show the read-only Raw JSON/JSONL inspector tab in the Swarm Hive panel.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "language",
+        "title": "Panel Language",
+        "description": "Choose Auto to match Orca's UI locale, or force English or Simplified Chinese.",
+        "type": "string",
+        "enum": ["auto", "en", "zh-CN"],
+        "enumLabels": ["Auto (Follow Orca)", "English", "简体中文"],
+        "default": "auto"
+      },
+      {
+        "key": "extraBrainDirs",
+        "title": "Extra Antigravity Data Directories",
+        "description": "Optional comma-separated extra Antigravity data directories to scan alongside your local Gemini brain folders.",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  }
+}
