@@ -1,5 +1,6 @@
 /**
- * Slide-over Agent Inspector Drawer: live transcript steps, model, tokens, and edited files.
+ * Slide-over Agent Inspector Drawer: pixel-bee portrait, live transcript steps,
+ * model, tokens, and edited files.
  */
 (() => {
   'use strict';
@@ -10,7 +11,7 @@
 
   function openInspector(mountRoot, ctx) {
     const { snapshot, memberName, lang, onClose } = ctx;
-    const { api, i18n } = GLOBAL.SwarmHive;
+    const { api, i18n, HiveCanvas } = GLOBAL.SwarmHive;
     const { el, clear, request, formatCompactNumber, formatRelativeTime, copyText } = api;
     const tr = (k, v) => i18n.t(lang, k, v);
 
@@ -43,7 +44,6 @@
           timelineBox.appendChild(el('div', { className: 'hive-hint', text: tr('inspectorEmpty') }));
           return;
         }
-        // Refresh edited files from detailed tail read if richer
         const files = res.editedFiles?.length ? res.editedFiles : (member.editedFiles || []);
         renderFilesList(files);
 
@@ -94,6 +94,7 @@
 
     const tok = member.tokens || { input: 0, cacheRead: 0, output: 0 };
     const tokenSummary = `${formatCompactNumber(tok.input)} / ${formatCompactNumber(tok.cacheRead)} / ${formatCompactNumber(tok.output)}`;
+    const headerAvatar = HiveCanvas.createBeePortraitCanvas(member, 32);
 
     const drawer = el(
       'div',
@@ -107,7 +108,7 @@
         el(
           'div',
           { style: 'display:flex;align-items:center;gap:8px;min-width:0;' },
-          el('span', { className: `hive-dot dot-${member.state}` }),
+          headerAvatar,
           el('strong', { style: 'font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', text: member.displayName || member.name }),
           el('span', { className: 'hive-badge', text: tr(`state_${member.state}`) })
         ),

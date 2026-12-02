@@ -1,5 +1,6 @@
 /**
- * Board view: filterable, searchable message feed with clickable @mentions and #seq jumps.
+ * Board view: filterable, searchable message feed with mini pixel-bee avatars,
+ * clickable @mentions and #seq reference jumps.
  */
 (() => {
   'use strict';
@@ -67,7 +68,7 @@
 
   function renderBoard(container, ctx, forceResetScroll = false) {
     const { snapshot, lang, onSelectMember } = ctx;
-    const { api, i18n } = GLOBAL.SwarmHive;
+    const { api, i18n, HiveCanvas } = GLOBAL.SwarmHive;
     const { el, clear, formatRelativeTime } = api;
     const tr = (k, v) => i18n.t(lang, k, v);
 
@@ -90,10 +91,10 @@
     clear(container);
 
     const messages = snapshot.messages || [];
+    const memberByName = new Map((snapshot.members || []).map((m) => [m.name, m]));
     const channels = [...new Set(messages.map((m) => m.channel).filter(Boolean))];
     const authors = [...new Set(messages.map((m) => m.from).filter(Boolean))];
 
-    // Search + controls toolbar
     const searchInput = el('input', {
       type: 'search',
       className: 'hive-input',
@@ -226,6 +227,9 @@
           )
         );
 
+        const authorMember = memberByName.get(msg.from) || { name: msg.from, role: 'worker', state: 'waiting' };
+        const miniAvatar = HiveCanvas.createBeePortraitCanvas(authorMember, 22, { hideDot: true });
+
         const card = el(
           'div',
           {
@@ -235,6 +239,7 @@
           el(
             'div',
             { className: 'hive-msg-head' },
+            miniAvatar,
             el('span', { className: 'hive-msg-seq', text: `#${msg.seq}` }),
             el('span', {
               className: 'hive-msg-author',

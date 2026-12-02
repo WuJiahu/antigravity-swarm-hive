@@ -951,14 +951,15 @@ function buildSubagentSnapshot(sessionEntry) {
       if (m) {
         const msgTime = m[1] || time;
         const senderCid = m[2];
-        const body = m[3].trim();
         const senderSpawn = byChildCid.get(senderCid);
-        const senderName = senderSpawn ? senderSpawn.name : `agent-${senderCid.slice(0, 6)}`;
-        if (senderSpawn && !senderSpawn.repliedAt) {
+        if (!senderSpawn) continue; // Ignore background tasks (<cid>/task-*) and system notices
+        const body = m[3].replace(/\s*<\/?SYSTEM_MESSAGE>\s*/gi, '').trim();
+        if (!body) continue;
+        if (!senderSpawn.repliedAt) {
           senderSpawn.repliedAt = msgTime;
         }
         rawEvents.push({
-          from: senderName,
+          from: senderSpawn.name,
           to: ['coordinator'],
           channel: 'reply',
           text: `@coordinator ${body}`,
@@ -1050,11 +1051,15 @@ function buildSubagentSnapshot(sessionEntry) {
     });
   }
 
-  const messages = rawEvents.map((ev, idx) => {
+  const validEvents = rawEvents.filter(
+    (ev) => ev.channel !== 'message' || (ev.targetCid && byChildCid.has(ev.targetCid))
+  );
+
+  const messages = validEvents.map((ev, idx) => {
     let targetName = ev.targetName || '';
     if (!targetName && ev.targetCid) {
       const targetSpawn = byChildCid.get(ev.targetCid);
-      targetName = targetSpawn ? targetSpawn.name : `agent-${ev.targetCid.slice(0, 6)}`;
+      targetName = targetSpawn ? targetSpawn.name : '';
     }
     const text =
       ev.channel === 'message' && targetName && !ev.text.startsWith(`@${targetName}`)

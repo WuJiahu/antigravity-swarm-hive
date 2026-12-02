@@ -226,7 +226,19 @@ describe('scanner & parser clean-room suite', () => {
         step_index: 3,
         type: 'SYSTEM_MESSAGE',
         created_at: nowIso,
-        content: `[Message] timestamp=${nowIso} sender=${childCid} priority=HIGH content=Found zero leaks in src/auth.js.`,
+        content: `[Message] timestamp=${nowIso} sender=system priority=LOW content=[Notice] All your subagents and background tasks have been stopped.</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 4,
+        type: 'SYSTEM_MESSAGE',
+        created_at: nowIso,
+        content: `[Message] timestamp=${nowIso} sender=${parentCid}/task-999 priority=HIGH content=Task finished with shell log output\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 5,
+        type: 'SYSTEM_MESSAGE',
+        created_at: nowIso,
+        content: `[Message] timestamp=${nowIso} sender=${childCid} priority=HIGH content=Found zero leaks in src/auth.js.\n</SYSTEM_MESSAGE>`,
       },
     ]);
 
@@ -261,6 +273,8 @@ describe('scanner & parser clean-room suite', () => {
     assert.equal(snap.messages.length, 2);
     assert.equal(snap.messages[0].from, 'coordinator');
     assert.equal(snap.messages[1].from, worker.name);
+    assert.ok(!snap.messages[1].text.includes('</SYSTEM_MESSAGE>'));
+    assert.ok(!snap.messages.some((m) => m.text.includes('Task finished with shell log') || m.text.includes('background tasks have been stopped')));
     assert.equal(snap.editedFiles[0].path, '/repo/report.md');
   });
 

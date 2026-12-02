@@ -14,7 +14,7 @@
 
   const appState = {
     selection: 'auto', // 'auto' | sessionId
-    tab: 'hive', // 'hive' | 'overview' | 'board' | 'graph' | 'raw'
+    tab: 'overview', // 'overview' | 'board' | 'members' | 'graph' | 'hive' | 'raw'
     langPref: 'auto',
     langOverride: null,
     lang: i18n.resolveLocale('auto'),
@@ -73,10 +73,23 @@
       snapshot: appState.snapshot,
       memberName,
       lang: appState.lang,
-      onClose: () => {
-        // keep cell selected cleanly on hive for visual context
-      },
+      onClose: () => {},
     });
+  }
+
+  function switchTab(nextTab) {
+    if (appState.tab === 'graph' && nextTab !== 'graph') {
+      views.graph.stopReplayTimer();
+    }
+    if (appState.tab === 'overview' && nextTab !== 'overview') {
+      views.overview.disposeOverview();
+    }
+    if (appState.tab === 'hive' && nextTab !== 'hive') {
+      disposeHiveCanvas();
+    }
+    appState.tab = nextTab;
+    renderTabs();
+    renderViewport();
   }
 
   function ensureShellMounted() {
@@ -233,30 +246,34 @@
     if (!bar) return;
     clear(bar);
 
+    const msgCount = appState.snapshot?.messages?.length ?? 0;
+    const memberCount = appState.snapshot?.members?.length ?? 0;
+
     const defs = [
-      { id: 'hive', label: tr('tabHive') },
       { id: 'overview', label: tr('tabOverview') },
-      { id: 'board', label: tr('tabBoard') },
+      { id: 'board', label: tr('tabBoard'), count: msgCount },
+      { id: 'members', label: tr('tabMembers'), count: memberCount },
       { id: 'graph', label: tr('tabGraph') },
+      { id: 'hive', label: tr('tabHive') },
     ];
     if (appState.showRawTab) defs.push({ id: 'raw', label: tr('tabRaw') });
 
-    if (!defs.some((d) => d.id === appState.tab)) appState.tab = 'hive';
+    if (!defs.some((d) => d.id === appState.tab)) appState.tab = 'overview';
 
     for (const d of defs) {
-      bar.appendChild(
-        el('button', {
+      const btn = el(
+        'button',
+        {
           type: 'button',
           className: `hive-tab${appState.tab === d.id ? ' active' : ''}`,
-          text: d.label,
-          onClick: () => {
-            if (appState.tab === 'graph' && d.id !== 'graph') views.graph.stopReplayTimer();
-            appState.tab = d.id;
-            renderTabs();
-            renderViewport();
-          },
-        })
+          onClick: () => switchTab(d.id),
+        },
+        el('span', { text: d.label }),
+        typeof d.count === 'number'
+          ? el('span', { className: 'hive-tab-count', text: String(d.count) })
+          : null
       );
+      bar.appendChild(btn);
     }
   }
 
@@ -272,7 +289,6 @@
     const snap = appState.snapshot;
     viewport.className = 'hive-main canvas-mode';
 
-    // Reuse existing canvas smoothly across polling updates!
     if (!appState.hiveController || !appState.hiveCanvas?.isConnected) {
       disposeHiveCanvas();
       clear(viewport);
@@ -363,6 +379,7 @@
 
     if (!appState.snapshot) {
       disposeHiveCanvas();
+      views.overview.disposeOverview();
       viewport.className = 'hive-main';
       clear(viewport);
       viewport.appendChild(
@@ -377,18 +394,24 @@
     }
 
     if (appState.tab === 'hive') {
+      views.overview.disposeOverview();
       renderHiveTab(viewport);
       return;
     }
 
     disposeHiveCanvas();
+    if (appState.tab !== 'overview') {
+      views.overview.disposeOverview();
+    }
     viewport.className = 'hive-main';
 
     const ctx = {
       snapshot: appState.snapshot,
       lang: appState.lang,
       showRawTab: appState.showRawTab,
+      selectedMember: appState.selectedMember,
       onSelectMember: openMemberInspector,
+      onOpenTab: (t) => switchTab(t),
       onStatusFlash: setStatusFlash,
     };
 
@@ -396,6 +419,8 @@
       views.overview.renderOverview(viewport, ctx);
     } else if (appState.tab === 'board') {
       views.board.renderBoard(viewport, ctx);
+    } else if (appState.tab === 'members') {
+      views.members.renderMembers(viewport, ctx);
     } else if (appState.tab === 'graph') {
       views.graph.renderGraph(viewport, ctx);
     } else if (appState.tab === 'raw') {

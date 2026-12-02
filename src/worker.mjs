@@ -115,9 +115,14 @@ export default function activate(orca) {
       return bAgy + bWork - (aAgy + aWork);
     });
 
+    const prioritized = [
+      ...sessions.filter((s) => s.kind === 'swarm'),
+      ...sessions.filter((s) => s.kind !== 'swarm'),
+    ];
+
     for (const agent of candidates) {
       const sid = agent.sessionId;
-      for (const s of sessions) {
+      for (const s of prioritized) {
         if (s.id === sid) {
           return {
             matchedSessionId: s.id,
@@ -135,6 +140,17 @@ export default function activate(orca) {
       }
     }
     return empty;
+  }
+
+  function pickDefaultSession(sessions, matchedId) {
+    return (
+      (matchedId && sessions.find((s) => s.id === matchedId)) ||
+      sessions.find((s) => s.kind === 'swarm' && s.active) ||
+      sessions.find((s) => s.kind === 'swarm') ||
+      sessions.find((s) => s.active) ||
+      sessions[0] ||
+      null
+    );
   }
 
   function findSession(sessions, input) {
@@ -178,11 +194,7 @@ export default function activate(orca) {
 
     if (!orca?.host?.has?.('statusBar.update')) return;
 
-    const target =
-      (ctx.matchedSessionId && sessions.find((s) => s.id === ctx.matchedSessionId)) ||
-      sessions.find((s) => s.active) ||
-      sessions[0] ||
-      null;
+    const target = pickDefaultSession(sessions, ctx.matchedSessionId);
 
     let text = 'Hive';
     let tone = 'neutral';
@@ -256,9 +268,7 @@ export default function activate(orca) {
         const target =
           requested.sessionId || requested.conversationId
             ? findSession(sessions, requested)
-            : (ctx.matchedSessionId && sessions.find((s) => s.id === ctx.matchedSessionId)) ||
-              sessions[0] ||
-              null;
+            : pickDefaultSession(sessions, ctx.matchedSessionId);
 
         if (!target) {
           return {
@@ -350,8 +360,7 @@ export default function activate(orca) {
         if (sessions.length === 0) {
           return 'Antigravity Swarm Hive: no local swarm or subagent sessions found.';
         }
-        const focus =
-          (ctx.matchedSessionId && sessions.find((s) => s.id === ctx.matchedSessionId)) || sessions[0];
+        const focus = pickDefaultSession(sessions, ctx.matchedSessionId);
         const snap = buildSessionSnapshot(focus);
         const st = snap.stats;
         const lines = [

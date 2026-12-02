@@ -1,13 +1,11 @@
 /**
- * Clean-room Canvas 2D pixel-art honeycomb stage for Antigravity Swarm Hive.
+ * Clean-room Canvas 2D pixel-art honeycomb & 20x16 shaded bee renderer.
  *
- * Features:
- *  - Two-tier hexagonal honeycomb layout (Command Cell + grouped Thread Bays)
- *  - Original 16x16 procedural pixel bee sprites (Coordinator crown, Worker goggles,
- *    Verifier visor, Monitor bell, Subagent tag) with wing-beat & state animations
- *  - Animated pollen-packet particles flowing along active @mention edges
- *  - Interactive hover tooltips & click-to-inspect hit-testing
- *  - Synchronous PNG and looping GIF89a capture for Orca's gesture-gated saveAs
+ * Exports on `window.SwarmHive.HiveCanvas`:
+ *  - `mountHiveStage(canvas, { compact?, onSelectMember? })`
+ *  - `createBeePortraitCanvas(member, size, options)`
+ *  - `getBeeAvatarDataUrl(member, size)`
+ *  - `STATE_COLORS`, `renderBeeSprite`
  */
 (() => {
   'use strict';
@@ -25,44 +23,148 @@
     killed: '#475569',
   };
 
-  // Original 14x12 pixel bee base template:
-  // '.' empty, 'k' outline, 'b' body stripe, 'w' wing, 'e' eye, 'g' goggle/accent
-  const BEE_BODY_ROWS = [
-    '....ww..ww....',
-    '...wwwwwwww...',
-    '..wkkwwwwkkw..',
-    '..kbbkkkkbbk..',
-    '.kbbbbkkkkbbk.',
-    '.kbbggkbbbbbk.',
-    'kkbbbbkbbbbkk.',
-    '.kbbbbkbbbbk..',
-    '..kbbkkkkbbk..',
-    '...kkkkkkkk...',
-    '....k....k....',
+  // Original 20x16 multi-tone shaded bee templates:
+  // '.' empty, 'k' outline, 'h' highlight, 'b' primary body, 'd' shadow,
+  // 's' stripe dark, 'S' stripe sheen, 'w' wing fill, 'W' wing sheen,
+  // 'e' eye dark, 'x' eye glint, 'g' visor/goggle, 'a' cheek/antenna
+  const BEE_SPRITE_DOWN = [
+    '......a......a......',
+    '.......k....k.......',
+    '....WWk......kWW....',
+    '...Wwwk.kkkk.kwwW...',
+    '..WwwkkhhhhhhkkwwW..',
+    '..WwkkhhbbbbbbkkwW..',
+    '...kkhbbgbbbeexkb...',
+    '..kShbbggggbbeekbk..',
+    '.kSSdbbbbbbdbbbbdk..',
+    'kSSddssbbssdbbbddk..',
+    'kssddssbbssddbbddk..',
+    '.kssddssbbssddddk...',
+    '..kkksssssssskkk....',
+    '.....k.k..k.k.......',
+    '....................',
+    '....................',
   ];
 
-  const BEE_WING_UP_ROWS = [
-    '...www..www...',
-    '..wwwwwwwwww..',
-    '..wkkwwwwkkw..',
-    '..kbbkkkkbbk..',
-    '.kbbbbkkkkbbk.',
-    '.kbbggkbbbbbk.',
-    'kkbbbbkbbbbkk.',
-    '.kbbbbkbbbbk..',
-    '..kbbkkkkbbk..',
-    '...kkkkkkkk...',
-    '....k....k....',
+  const BEE_SPRITE_UP = [
+    '...WW.a......a.WW...',
+    '..WwwW.k....k.WwwW..',
+    '.Wwwwwk......kwwwwW.',
+    '.Wwwwkk.kkkk.kkwwwW.',
+    '..WwwkhhhhhhhhkwwW..',
+    '...kkhhbbbbbbbhkk...',
+    '...kkhbbgbbbeexkk...',
+    '..kShbbggggbbeekbk..',
+    '.kSSdbbbbbbdbbbbdk..',
+    'kSSddssbbssdbbbddk..',
+    'kssddssbbssddbbddk..',
+    '.kssddssbbssddddk...',
+    '..kkksssssssskkk....',
+    '.....k.k..k.k.......',
+    '....................',
+    '....................',
   ];
 
-  const ROLE_PALETTES = {
-    coordinator: { body: '#fbbf24', stripe: '#92400e', accent: '#fde68a', outline: '#1c1917', wing: '#fef3c7' },
-    verifier: { body: '#34d399', stripe: '#065f46', accent: '#a7f3d0', outline: '#0f172a', wing: '#d1fae5' },
-    monitor: { body: '#38bdf8', stripe: '#075985', accent: '#bae6fd', outline: '#0f172a', wing: '#e0f2fe' },
-    narrator: { body: '#c084fc', stripe: '#581c87', accent: '#e9d5ff', outline: '#0f172a', wing: '#f3e8ff' },
-    subagent: { body: '#818cf8', stripe: '#312e81', accent: '#c7d2fe', outline: '#0f172a', wing: '#e0e7ff' },
-    worker: { body: '#f59e0b', stripe: '#451a03', accent: '#67e8f9', outline: '#18181b', wing: '#f8fafc' },
-  };
+  const WORKER_ACCENTS = ['#38bdf8', '#a78bfa', '#f472b6', '#2dd4bf', '#fb7185', '#a3e635'];
+
+  function hashString(str) {
+    let h = 2166136261;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i += 1) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function resolveBeePalette(member) {
+    const role = String(member?.role || 'worker').toLowerCase();
+    const isSubagent = Boolean(member?.typeName);
+    const workerAccent = WORKER_ACCENTS[hashString(member?.name) % WORKER_ACCENTS.length];
+
+    if (role === 'coordinator') {
+      return {
+        outline: '#1c1917',
+        highlight: '#fef08a',
+        body: '#f59e0b',
+        shadow: '#b45309',
+        stripe: '#451a03',
+        stripeSheen: '#78350f',
+        wing: '#fefce8',
+        wingSheen: '#ffffff',
+        accent: '#fef08a',
+        antenna: '#fbbf24',
+      };
+    }
+    if (role === 'verifier') {
+      return {
+        outline: '#0f172a',
+        highlight: '#a7f3d0',
+        body: '#10b981',
+        shadow: '#047857',
+        stripe: '#064e3b',
+        stripeSheen: '#065f46',
+        wing: '#ecfdf5',
+        wingSheen: '#ffffff',
+        accent: '#fde047',
+        antenna: '#34d399',
+      };
+    }
+    if (role === 'monitor') {
+      return {
+        outline: '#0f172a',
+        highlight: '#bae6fd',
+        body: '#0ea5e9',
+        shadow: '#0369a1',
+        stripe: '#0c4a6e',
+        stripeSheen: '#075985',
+        wing: '#f0f9ff',
+        wingSheen: '#ffffff',
+        accent: '#fef08a',
+        antenna: '#38bdf8',
+      };
+    }
+    if (role === 'narrator') {
+      return {
+        outline: '#1e1b4b',
+        highlight: '#e9d5ff',
+        body: '#a855f7',
+        shadow: '#7e22ce',
+        stripe: '#3b0764',
+        stripeSheen: '#581c87',
+        wing: '#faf5ff',
+        wingSheen: '#ffffff',
+        accent: '#fbcfe8',
+        antenna: '#c084fc',
+      };
+    }
+    if (isSubagent) {
+      return {
+        outline: '#0f172a',
+        highlight: '#c7d2fe',
+        body: '#6366f1',
+        shadow: '#4338ca',
+        stripe: '#1e1b4b',
+        stripeSheen: '#312e81',
+        wing: '#eef2ff',
+        wingSheen: '#ffffff',
+        accent: workerAccent,
+        antenna: '#818cf8',
+      };
+    }
+    return {
+      outline: '#18181b',
+      highlight: '#fde68a',
+      body: '#fbbf24',
+      shadow: '#d97706',
+      stripe: '#292524',
+      stripeSheen: '#57534e',
+      wing: '#f8fafc',
+      wingSheen: '#ffffff',
+      accent: workerAccent,
+      antenna: workerAccent,
+    };
+  }
 
   function getThemeColors() {
     const isLight =
@@ -70,21 +172,25 @@
       document.documentElement.dataset.theme === 'light';
     if (isLight) {
       return {
+        mode: 'light',
         bg: '#f8fafc',
         gridDot: 'rgba(15, 23, 42, 0.08)',
         hexFill: '#ffffff',
         hexEmpty: '#f1f5f9',
         hexStroke: 'rgba(217, 119, 6, 0.28)',
-        tierBg: 'rgba(245, 158, 11, 0.07)',
+        tierBg: 'rgba(245, 158, 11, 0.06)',
         fg: '#111827',
         muted: '#64748b',
-        edge: 'rgba(100, 116, 139, 0.26)',
+        edge: 'rgba(100, 116, 139, 0.28)',
         edgeHot: '#d97706',
         tooltipBg: '#0f172a',
         tooltipFg: '#f8fafc',
+        portraitBg: '#1b2029',
+        portraitBorder: 'rgba(15, 23, 42, 0.14)',
       };
     }
     return {
+      mode: 'dark',
       bg: '#13161b',
       gridDot: 'rgba(255, 255, 255, 0.06)',
       hexFill: '#1c2129',
@@ -97,6 +203,8 @@
       edgeHot: '#fbbf24',
       tooltipBg: '#090b0f',
       tooltipFg: '#f8fafc',
+      portraitBg: '#141820',
+      portraitBorder: 'rgba(245, 158, 11, 0.24)',
     };
   }
 
@@ -112,83 +220,197 @@
     ctx.closePath();
   }
 
-  function drawPixelBee(ctx, cx, cy, member, phaseClock, pxSize = 2) {
-    const isKilled = member.state === 'killed';
-    const isStopped = member.state === 'stopped';
-    const isWorking = member.state === 'working';
-    const isSubagent = Boolean(member.typeName);
-    const palKey = isSubagent && member.role === 'worker' ? 'subagent' : (ROLE_PALETTES[member.role] ? member.role : 'worker');
-    const pal = ROLE_PALETTES[palKey];
+  function renderBeeSprite(ctx, cx, cy, member, phaseClock = 0, pxSize = 2) {
+    const state = member?.state || 'waiting';
+    const isKilled = state === 'killed';
+    const isStopped = state === 'stopped';
+    const isWorking = state === 'working';
+    const pal = resolveBeePalette(member);
 
     const flapFast = isWorking && Math.floor(phaseClock * 12) % 2 === 1;
     const flapSlow = !isWorking && !isKilled && !isStopped && Math.floor(phaseClock * 3) % 2 === 1;
-    const rows = flapFast || flapSlow ? BEE_WING_UP_ROWS : BEE_BODY_ROWS;
+    const rows = flapFast || flapSlow ? BEE_SPRITE_UP : BEE_SPRITE_DOWN;
 
     const hoverY = isWorking
       ? Math.round(Math.sin(phaseClock * 7) * 2)
-      : member.state === 'waiting'
-        ? Math.round(Math.sin(phaseClock * 2.5) * 1.5)
+      : state === 'waiting'
+        ? Math.round(Math.sin(phaseClock * 2.5) * 1.2)
         : 0;
 
-    const ox = Math.round(cx - (14 * pxSize) / 2);
-    const oy = Math.round(cy - (11 * pxSize) / 2) + hoverY;
+    const ox = Math.round(cx - (20 * pxSize) / 2);
+    const oy = Math.round(cy - (14 * pxSize) / 2) + hoverY;
 
     ctx.save();
-    if (isKilled) ctx.globalAlpha = 0.35;
-    else if (isStopped) ctx.globalAlpha = 0.62;
+    if (isKilled) ctx.globalAlpha = 0.34;
+    else if (isStopped) ctx.globalAlpha = 0.68;
 
-    // Optional golden pixel crown on coordinator above head
-    if (member.role === 'coordinator') {
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillRect(ox + 5 * pxSize, oy - 2 * pxSize, pxSize, pxSize);
-      ctx.fillRect(ox + 7 * pxSize, oy - 3 * pxSize, pxSize, 2 * pxSize);
-      ctx.fillRect(ox + 9 * pxSize, oy - 2 * pxSize, pxSize, pxSize);
-      ctx.fillRect(ox + 5 * pxSize, oy - pxSize, 5 * pxSize, pxSize);
+    // Role accessory above head
+    if (member?.role === 'coordinator') {
+      // 3-tooth shaded crown with gem
+      ctx.fillStyle = isKilled ? '#64748b' : '#f59e0b';
+      ctx.fillRect(ox + 7 * pxSize, oy + 1 * pxSize, 6 * pxSize, 2 * pxSize);
+      ctx.fillStyle = isKilled ? '#94a3b8' : '#fef08a';
+      ctx.fillRect(ox + 7 * pxSize, oy - 1 * pxSize, pxSize, 2 * pxSize);
+      ctx.fillRect(ox + 9.5 * pxSize, oy - 2 * pxSize, pxSize, 3 * pxSize);
+      ctx.fillRect(ox + 12 * pxSize, oy - 1 * pxSize, pxSize, 2 * pxSize);
+      ctx.fillStyle = isKilled ? '#64748b' : '#ef4444';
+      ctx.fillRect(ox + 9.5 * pxSize, oy + 1 * pxSize, pxSize, pxSize);
+    } else if (member?.role === 'verifier') {
+      // Emerald loupe shine
+      ctx.fillStyle = isKilled ? '#64748b' : '#a7f3d0';
+      ctx.fillRect(ox + 15 * pxSize, oy + 5 * pxSize, 2 * pxSize, 2 * pxSize);
     }
+
+    const colorMap = isKilled
+      ? {
+          k: '#475569',
+          h: '#94a3b8',
+          b: '#64748b',
+          d: '#475569',
+          s: '#334155',
+          S: '#475569',
+          w: '#94a3b8',
+          W: '#cbd5e1',
+          e: '#334155',
+          x: '#cbd5e1',
+          g: '#94a3b8',
+          a: '#94a3b8',
+        }
+      : {
+          k: pal.outline,
+          h: pal.highlight,
+          b: pal.body,
+          d: pal.shadow,
+          s: pal.stripe,
+          S: pal.stripeSheen,
+          w: pal.wing,
+          W: pal.wingSheen,
+          e: '#09090b',
+          x: '#ffffff',
+          g: pal.accent,
+          a: pal.antenna,
+        };
 
     for (let y = 0; y < rows.length; y += 1) {
       const row = rows[y];
       for (let x = 0; x < row.length; x += 1) {
         const ch = row[x];
         if (ch === '.') continue;
-        if (ch === 'k') {
-          ctx.fillStyle = isKilled ? '#64748b' : pal.outline;
-        } else if (ch === 'w') {
-          ctx.fillStyle = isKilled ? '#94a3b8' : pal.wing;
-        } else if (ch === 'g') {
-          ctx.fillStyle = isKilled ? '#94a3b8' : pal.accent;
-        } else if (ch === 'b') {
-          const isStripe = x === 6 || x === 7 || x === 10;
-          ctx.fillStyle = isKilled ? '#64748b' : isStripe ? pal.stripe : pal.body;
-        }
+        const fill = colorMap[ch];
+        if (!fill) continue;
+        ctx.fillStyle = fill;
         ctx.fillRect(ox + x * pxSize, oy + y * pxSize, pxSize, pxSize);
       }
     }
 
-    // Role mini-badge or status glyph
-    if (member.state === 'quota') {
+    // Working kinetic spark dots
+    if (isWorking && pxSize >= 1.5) {
+      const sparkStep = Math.floor(phaseClock * 6) % 3;
+      ctx.fillStyle = '#fef08a';
+      if (sparkStep === 0) ctx.fillRect(ox + 1 * pxSize, oy + 8 * pxSize, pxSize, pxSize);
+      if (sparkStep === 1) ctx.fillRect(ox + 0, oy + 10 * pxSize, pxSize, pxSize);
+      if (sparkStep === 2) ctx.fillRect(ox + 2 * pxSize, oy + 11 * pxSize, pxSize, pxSize);
+    }
+
+    // Status corner emblem
+    if (state === 'quota') {
       ctx.fillStyle = '#ef4444';
-      ctx.fillRect(ox + 11 * pxSize, oy - 2 * pxSize, 3 * pxSize, 4 * pxSize);
+      ctx.fillRect(ox + 15 * pxSize, oy - pxSize, 4 * pxSize, 5 * pxSize);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(ox + 12 * pxSize, oy - pxSize, pxSize, 2 * pxSize);
-    } else if (member.state === 'stalled') {
+      ctx.fillRect(ox + 16.5 * pxSize, oy, pxSize, 2 * pxSize);
+      ctx.fillRect(ox + 16.5 * pxSize, oy + 3 * pxSize, pxSize, pxSize);
+    } else if (state === 'stalled') {
       ctx.fillStyle = '#f97316';
-      ctx.fillRect(ox + 11 * pxSize, oy - 2 * pxSize, 2 * pxSize, 3 * pxSize);
-      ctx.fillRect(ox + 11 * pxSize, oy + 2 * pxSize, 2 * pxSize, pxSize);
-    } else if (member.state === 'done') {
+      ctx.fillRect(ox + 16 * pxSize, oy - pxSize, 2 * pxSize, 3 * pxSize);
+      ctx.fillRect(ox + 16 * pxSize, oy + 3 * pxSize, 2 * pxSize, pxSize);
+    } else if (state === 'done') {
       ctx.fillStyle = '#10b981';
-      ctx.fillRect(ox + 11 * pxSize, oy, 3 * pxSize, 3 * pxSize);
+      ctx.fillRect(ox + 15 * pxSize, oy + 10 * pxSize, 4 * pxSize, 4 * pxSize);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(ox + 12 * pxSize, oy + pxSize, pxSize, pxSize);
+      ctx.fillRect(ox + 16 * pxSize, oy + 11.5 * pxSize, pxSize, pxSize);
+      ctx.fillRect(ox + 17 * pxSize, oy + 10.5 * pxSize, pxSize, pxSize);
     } else if (isStopped) {
       ctx.fillStyle = '#cbd5e1';
-      ctx.font = 'bold 9px ui-monospace, monospace';
-      const floatZ = Math.floor(phaseClock * 2) % 2;
-      ctx.fillText('z', ox + 11 * pxSize, oy + (floatZ ? 0 : 2));
-      ctx.fillText('Z', ox + 13 * pxSize, oy - 3);
+      ctx.font = `bold ${Math.max(8, pxSize * 5)}px ui-monospace, monospace`;
+      const bob = Math.floor(phaseClock * 2) % 2;
+      ctx.fillText('z', ox + 15 * pxSize, oy + (bob ? 2 : 4));
+      ctx.fillText('Z', ox + 18 * pxSize, oy - 1);
     }
 
     ctx.restore();
+  }
+
+  /**
+   * Paint a crisp square portrait canvas for Overview/Members/Board/Inspector cards.
+   */
+  function paintBeePortrait(canvas, member, size = 48, options = {}) {
+    const dpr = options.forceOneDpr ? 1 : Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(size * dpr);
+    canvas.height = Math.round(size * dpr);
+    canvas.style.width = `${size}px`;
+    canvas.style.height = `${size}px`;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return canvas;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+
+    const theme = getThemeColors();
+    const stateColor = STATE_COLORS[member?.state] || STATE_COLORS.stopped;
+
+    if (!options.transparentBg) {
+      const r = Math.max(6, Math.round(size * 0.2));
+      ctx.fillStyle = theme.portraitBg;
+      ctx.beginPath();
+      ctx.roundRect(0, 0, size, size, r);
+      ctx.fill();
+
+      // Subtle inner honeycomb ring
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.16)';
+      ctx.lineWidth = 1;
+      drawHexagon(ctx, size / 2, size / 2, size * 0.42);
+      ctx.stroke();
+    }
+
+    const pxSize = size >= 64 ? 2.6 : size >= 40 ? 1.8 : size >= 28 ? 1.3 : 0.95;
+    renderBeeSprite(ctx, size / 2, size / 2 + 1, member, 0.3, pxSize);
+
+    if (!options.hideDot && size >= 26) {
+      const dotR = size >= 44 ? 4 : 3;
+      ctx.fillStyle = stateColor;
+      ctx.beginPath();
+      ctx.arc(size - dotR - 3, dotR + 3, dotR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    return canvas;
+  }
+
+  function createBeePortraitCanvas(member, size = 48, options = {}) {
+    const canvas = document.createElement('canvas');
+    canvas.className = size <= 24 ? 'hive-mini-avatar' : 'hive-bee-portrait';
+    return paintBeePortrait(canvas, member, size, options);
+  }
+
+  const avatarUrlCache = new Map();
+
+  function getBeeAvatarDataUrl(member, size = 38) {
+    const theme = getThemeColors().mode;
+    const key = `${member?.name}|${member?.role}|${member?.state}|${member?.typeName || ''}|${theme}|${size}`;
+    if (avatarUrlCache.has(key)) return avatarUrlCache.get(key);
+
+    const canvas = document.createElement('canvas');
+    paintBeePortrait(canvas, member, size, {
+      transparentBg: true,
+      hideDot: true,
+      forceOneDpr: true,
+    });
+    const url = canvas.toDataURL('image/png');
+    if (avatarUrlCache.size > 140) {
+      avatarUrlCache.delete(avatarUrlCache.keys().next().value);
+    }
+    avatarUrlCache.set(key, url);
+    return url;
   }
 
   function truncateLabel(text, max = 12) {
@@ -196,7 +418,71 @@
     return s.length > max ? `${s.slice(0, max - 1)}…` : s;
   }
 
-  function computeHiveLayout(snapshot, width) {
+  function computeCompactLayout(snapshot, width) {
+    const members = Array.isArray(snapshot?.members) ? snapshot.members : [];
+    const lead = members.find((m) => m.role === 'coordinator') || members[0];
+    const rest = members.filter((m) => m !== lead);
+
+    const hexR = 25;
+    const nodes = [];
+    const tiers = [];
+
+    const hasWorkers = rest.length > 0;
+    const rowsNeeded = hasWorkers ? Math.ceil(rest.length / Math.max(2, Math.floor((width - 110) / 76))) : 0;
+    const totalRows = Math.max(1, rowsNeeded);
+    const rowH = hexR * 2 + 28;
+    const height = Math.max(138, 28 + totalRows * rowH);
+
+    tiers.push({
+      title: snapshot?.meta?.kind === 'subagent' ? 'LIVE SUBAGENT HIVE' : 'LIVE SWARM HIVE',
+      y: 8,
+      h: height - 16,
+    });
+
+    if (lead) {
+      nodes.push({
+        member: lead,
+        cx: hasWorkers ? 54 : width / 2,
+        cy: Math.round(height / 2) + 2,
+        r: hexR + 2,
+      });
+    }
+
+    if (hasWorkers) {
+      const startZoneX = 104;
+      const zoneW = Math.max(140, width - startZoneX - 18);
+      const cols = Math.max(2, Math.floor(zoneW / 76));
+      const actualCols = Math.min(cols, rest.length);
+      const spacingX = Math.min(92, zoneW / Math.max(1, actualCols));
+      const rows = Math.ceil(rest.length / cols);
+
+      for (let i = 0; i < rest.length; i += 1) {
+        const r = Math.floor(i / cols);
+        const c = i % cols;
+        const inThisRow = Math.min(cols, rest.length - r * cols);
+        const rowLeft = startZoneX + (zoneW - (inThisRow - 1) * spacingX) / 2;
+        const cx = rowLeft + c * spacingX;
+        const cy = 28 + hexR + 10 + r * rowH + (rows === 1 ? (height - 40 - rowH) / 2 : 0);
+        nodes.push({
+          member: rest[i],
+          cx,
+          cy,
+          r: hexR,
+        });
+      }
+    }
+
+    return {
+      width,
+      height,
+      compact: true,
+      tiers,
+      nodes,
+      nodeByName: new Map(nodes.map((n) => [n.member.name, n])),
+    };
+  }
+
+  function computeFullHiveLayout(snapshot, width) {
     const padX = 16;
     const usableW = Math.max(240, width - padX * 2);
     const members = Array.isArray(snapshot?.members) ? snapshot.members : [];
@@ -228,14 +514,13 @@
     }
 
     const cols = usableW >= 410 ? 3 : 2;
-    const hexR = usableW >= 410 ? 33 : 30;
+    const hexR = usableW >= 410 ? 34 : 31;
     const rowStepY = hexR * 2 + 34;
 
     const nodes = [];
     const tiers = [];
 
     let cursorY = 16;
-    // Command Tier
     if (commandMembers.length > 0) {
       const tierH = hexR * 2 + 52;
       tiers.push({ title: snapshot?.meta?.kind === 'subagent' ? 'LEAD AGENT' : 'COMMAND CELL', y: cursorY, h: tierH });
@@ -253,10 +538,9 @@
       cursorY += tierH + 14;
     }
 
-    // Worker / Thread Bays
     for (const grp of groups) {
       const numRows = Math.ceil(grp.members.length / cols);
-      const tierH = 24 + numRows * rowStepY;
+      const tierH = 26 + numRows * rowStepY;
       tiers.push({ title: grp.title, y: cursorY, h: tierH });
 
       for (let i = 0; i < grp.members.length; i += 1) {
@@ -280,7 +564,8 @@
 
     return {
       width,
-      height: Math.max(300, cursorY + 12),
+      height: Math.max(290, cursorY + 12),
+      compact: false,
       tiers,
       nodes,
       nodeByName: new Map(nodes.map((n) => [n.member.name, n])),
@@ -288,26 +573,20 @@
   }
 
   function renderHiveFrame(ctx, snapshot, layout, options = {}) {
-    const {
-      clock = 0,
-      selectedMember = null,
-      hoveredMember = null,
-    } = options;
+    const { clock = 0, selectedMember = null, hoveredMember = null } = options;
     const theme = getThemeColors();
-    const { width, height, tiers, nodes, nodeByName } = layout;
+    const { width, height, compact, tiers, nodes, nodeByName } = layout;
 
-    // 1. Background & subtle honeycomb dot grid
     ctx.fillStyle = theme.bg;
     ctx.fillRect(0, 0, width, height);
 
     ctx.fillStyle = theme.gridDot;
-    for (let y = 12; y < height; y += 22) {
-      for (let x = (y % 44 === 12 ? 10 : 21); x < width; x += 22) {
+    for (let y = 10; y < height; y += 20) {
+      for (let x = (y % 40 === 10 ? 10 : 20); x < width; x += 20) {
         ctx.fillRect(x, y, 1.5, 1.5);
       }
     }
 
-    // 2. Tier header cards
     for (const tier of tiers) {
       ctx.save();
       ctx.fillStyle = theme.tierBg;
@@ -319,12 +598,11 @@
       ctx.stroke();
 
       ctx.fillStyle = theme.muted;
-      ctx.font = 'bold 10px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.font = 'bold 9.5px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.fillText(truncateLabel(tier.title.toUpperCase(), 38), 18, tier.y + 15);
       ctx.restore();
     }
 
-    // 3. Message links + travelling pollen packets
     const edges = Array.isArray(snapshot?.edges) ? snapshot.edges : [];
     const focusName = hoveredMember || selectedMember;
 
@@ -335,8 +613,8 @@
       if (!src || !dst) continue;
 
       const isHot = !focusName || edge.from === focusName || edge.to === focusName;
-      const midX = (src.cx + dst.cx) / 2 + ((i % 2 === 0 ? 1 : -1) * 14);
-      const midY = (src.cy + dst.cy) / 2 - 12;
+      const midX = (src.cx + dst.cx) / 2 + ((i % 2 === 0 ? 1 : -1) * 12);
+      const midY = (src.cy + dst.cy) / 2 - 10;
 
       ctx.save();
       ctx.beginPath();
@@ -347,7 +625,6 @@
       ctx.globalAlpha = focusName && !isHot ? 0.2 : 0.85;
       ctx.stroke();
 
-      // Animated pollen particle moving along curve when active or focused
       if (isHot) {
         const t = ((clock * 0.45 + i * 0.27) % 1 + 1) % 1;
         const u = 1 - t;
@@ -360,7 +637,7 @@
       ctx.restore();
     }
 
-    // 4. Honeycomb chambers + pixel bees + labels
+    const spritePx = compact ? 1.45 : 1.9;
     for (const node of nodes) {
       const m = node.member;
       const stateColor = STATE_COLORS[m.state] || STATE_COLORS.stopped;
@@ -372,7 +649,6 @@
       ctx.fillStyle = m.state === 'killed' ? theme.hexEmpty : theme.hexFill;
       ctx.fill();
 
-      // Active pulse ring for working/alerts
       if (m.state === 'working' || m.state === 'quota' || m.state === 'stalled') {
         const pulse = 0.35 + 0.35 * Math.sin(clock * 4.5);
         ctx.strokeStyle = stateColor;
@@ -386,17 +662,15 @@
       ctx.lineWidth = isSelected || isHovered ? 2.2 : 1.3;
       ctx.stroke();
 
-      // Inner state corner dot
       ctx.fillStyle = stateColor;
       ctx.beginPath();
-      ctx.arc(node.cx + node.r * 0.54, node.cy - node.r * 0.56, 3.6, 0, Math.PI * 2);
+      ctx.arc(node.cx + node.r * 0.54, node.cy - node.r * 0.56, compact ? 3 : 3.6, 0, Math.PI * 2);
       ctx.fill();
 
-      // Unread pill if > 0
       if ((m.unreadCount || 0) > 0) {
         ctx.fillStyle = '#ef4444';
         ctx.beginPath();
-        ctx.arc(node.cx - node.r * 0.54, node.cy - node.r * 0.56, 7, 0, Math.PI * 2);
+        ctx.arc(node.cx - node.r * 0.54, node.cy - node.r * 0.56, 6.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 8px sans-serif';
@@ -405,19 +679,20 @@
         ctx.fillText(m.unreadCount > 9 ? '9+' : String(m.unreadCount), node.cx - node.r * 0.54, node.cy - node.r * 0.56);
       }
 
-      // Pixel bee sprite
-      drawPixelBee(ctx, node.cx, node.cy - 3, m, clock, 2);
+      renderBeeSprite(ctx, node.cx, node.cy - 2, m, clock, spritePx);
 
-      // Member name cleanly below bottom vertex of hexagon
       ctx.fillStyle = m.state === 'killed' ? theme.muted : theme.fg;
-      ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.font = `600 ${compact ? 9.5 : 10.5}px -apple-system, BlinkMacSystemFont, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
-      ctx.fillText(truncateLabel(m.displayName || m.name, 14), node.cx, node.cy + node.r + 5);
+      ctx.fillText(
+        truncateLabel(m.displayName || m.name, compact ? 10 : 14),
+        node.cx,
+        node.cy + node.r + (compact ? 3 : 5)
+      );
       ctx.restore();
     }
 
-    // 5. Hover tooltip pill
     if (hoveredMember) {
       const target = nodeByName.get(hoveredMember);
       if (target) {
@@ -432,8 +707,8 @@
         const boxW = Math.min(width - 16, Math.max(w1, w2) + 18);
         const boxH = 34;
         const bx = Math.max(8, Math.min(width - boxW - 8, target.cx - boxW / 2));
-        const by = target.cy - target.r - boxH - 6 > 4
-          ? target.cy - target.r - boxH - 6
+        const by = target.cy - target.r - boxH - 4 > 4
+          ? target.cy - target.r - boxH - 4
           : target.cy + target.r + 12;
 
         ctx.fillStyle = theme.tooltipBg;
@@ -453,10 +728,8 @@
     }
   }
 
-  /**
-   * Create and manage a mounted Hive Canvas stage controller.
-   */
   function mountHiveStage(canvas, handlers = {}) {
+    const compact = Boolean(handlers.compact);
     let snapshot = null;
     let selectedMember = null;
     let hoveredMember = null;
@@ -516,7 +789,7 @@
       if (disposed || !snapshot) return;
       const parentW = canvas.parentElement?.clientWidth || canvas.clientWidth || 380;
       const width = Math.max(280, Math.floor(parentW));
-      layout = computeHiveLayout(snapshot, width);
+      layout = compact ? computeCompactLayout(snapshot, width) : computeFullHiveLayout(snapshot, width);
       const dpr = Math.min(2, window.devicePixelRatio || 1);
 
       if (canvas.width !== width * dpr || canvas.height !== layout.height * dpr) {
@@ -575,7 +848,7 @@
         throw new Error('GIF encoder unavailable');
       }
       const w = 380;
-      const simLayout = computeHiveLayout(snapshot, w);
+      const simLayout = compact ? computeCompactLayout(snapshot, w) : computeFullHiveLayout(snapshot, w);
       const h = Math.min(420, simLayout.height);
       const off = document.createElement('canvas');
       off.width = w;
@@ -618,7 +891,10 @@
 
   GLOBAL.SwarmHive.HiveCanvas = {
     STATE_COLORS,
-    computeHiveLayout,
+    renderBeeSprite,
+    createBeePortraitCanvas,
+    getBeeAvatarDataUrl,
+    computeFullHiveLayout,
     renderHiveFrame,
     mountHiveStage,
   };

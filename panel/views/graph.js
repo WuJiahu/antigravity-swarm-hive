@@ -1,6 +1,7 @@
 /**
  * Graph & Time-Travel Replay view: interactive SVG @mention topology with
- * step-by-step message replay, speed controls, and PNG / GIF89a export.
+ * embedded pixel-bee avatars, edge message-count pills, replay scrubber,
+ * and PNG / GIF89a export.
  */
 (() => {
   'use strict';
@@ -32,22 +33,22 @@
     return node;
   }
 
-  function computeGraphPositions(members, width = 400, height = 250) {
+  function computeGraphPositions(members, width = 400, height = 264) {
     const list = Array.isArray(members) ? members : [];
     const lead = list.find((m) => m.role === 'coordinator') || list[0];
     const others = list.filter((m) => m !== lead);
     const pos = new Map();
 
     if (!lead) return pos;
-    pos.set(lead.name, { x: width / 2, y: 48, member: lead });
+    pos.set(lead.name, { x: width / 2, y: 54, member: lead });
 
     if (others.length === 1) {
-      pos.set(others[0].name, { x: width / 2, y: height - 56, member: others[0] });
+      pos.set(others[0].name, { x: width / 2, y: height - 54, member: others[0] });
       return pos;
     }
 
-    const rx = width * 0.38;
-    const ry = height * 0.36;
+    const rx = width * 0.39;
+    const ry = height * 0.35;
     const cy = height * 0.56;
     for (let i = 0; i < others.length; i += 1) {
       const frac = others.length === 1 ? 0.5 : i / (others.length - 1);
@@ -81,19 +82,20 @@
       }
     }
 
-    const activeSeq = activeMessage?.seq || 0;
     return {
       edges: [...edgeMap.values()],
-      activeSeq,
+      activeSeq: activeMessage?.seq || 0,
       activeMessage,
     };
   }
 
-  function renderGraphToCanvas(snapshot, cursorIdx, width = 400, height = 310) {
+  function renderGraphToCanvas(snapshot, cursorIdx, width = 400, height = 320) {
+    const { HiveCanvas } = GLOBAL.SwarmHive;
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = false;
 
     const isLight =
       document.documentElement.classList.contains('light') ||
@@ -112,7 +114,6 @@
     const pos = computeGraphPositions(members, width, height - 56);
     const { edges, activeSeq, activeMessage } = resolveMessageEdges(slice, members);
 
-    // Draw edges
     for (const e of edges) {
       const a = pos.get(e.from);
       const b = pos.get(e.to);
@@ -128,26 +129,28 @@
       ctx.globalAlpha = 1;
     }
 
-    // Draw nodes
     for (const [name, p] of pos.entries()) {
       const col = STATE_COLORS[p.member.state] || STATE_COLORS.stopped;
       const isSender = activeMessage?.from === name;
+      const r = isSender ? 19 : 16;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, isSender ? 17 : 14, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
       ctx.fillStyle = surface;
       ctx.fill();
       ctx.lineWidth = isSender ? 3 : 2;
       ctx.strokeStyle = isSender ? '#f59e0b' : col;
       ctx.stroke();
 
+      HiveCanvas?.renderBeeSprite?.(ctx, p.x, p.y, p.member, 0.2, 1.05);
+
+      const isTopLead = p.member.role === 'coordinator' || p.y < 80;
       ctx.fillStyle = fg;
       ctx.font = 'bold 10px -apple-system, sans-serif';
       ctx.textAlign = 'center';
       const label = name.length > 13 ? `${name.slice(0, 12)}…` : name;
-      ctx.fillText(label, p.x, p.y + 26);
+      ctx.fillText(label, p.x, isTopLead ? p.y - 25 : p.y + 30);
     }
 
-    // Footer ticker
     ctx.fillStyle = surface;
     ctx.fillRect(8, height - 48, width - 16, 40);
     ctx.strokeStyle = isLight ? '#cbd5e1' : '#334155';
@@ -190,7 +193,7 @@
 
   function renderGraph(container, ctx) {
     const { snapshot, lang, onSelectMember, onStatusFlash } = ctx;
-    const { api, i18n, GifEncoder } = GLOBAL.SwarmHive;
+    const { api, i18n, GifEncoder, HiveCanvas } = GLOBAL.SwarmHive;
     const { el, clear, saveAs, formatRelativeTime } = api;
     const tr = (k, v) => i18n.t(lang, k, v);
 
@@ -216,9 +219,8 @@
     const slice = messages.slice(0, replayState.cursor);
     const { edges, activeSeq, activeMessage } = resolveMessageEdges(slice, members);
 
-    // 1. Export & Topology SVG
     const svgW = 400;
-    const svgH = 250;
+    const svgH = 264;
     const pos = computeGraphPositions(members, svgW, svgH);
 
     const svg = svgEl('svg', { viewBox: `0 0 ${svgW} ${svgH}` });
@@ -234,9 +236,21 @@
     });
     marker.appendChild(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'currentColor' }));
     defs.appendChild(marker);
+
+    // Clip circles per node for embedded pixel-bee portraits
+    let nodeIdx = 0;
+    const clipIdByName = new Map();
+    for (const [name, p] of pos.entries()) {
+      const clipId = `hive-node-clip-${nodeIdx++}`;
+      clipIdByName.set(name, clipId);
+      const cp = svgEl('clipPath', { id: clipId });
+      cp.appendChild(svgEl('circle', { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: '15' }));
+      defs.appendChild(cp);
+    }
     svg.appendChild(defs);
 
     const edgeGroup = svgEl('g');
+    const edgeLabelsGroup = svgEl('g');
     for (const e of edges) {
       const a = pos.get(e.from);
       const b = pos.get(e.to);
@@ -244,7 +258,7 @@
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const len = Math.hypot(dx, dy) || 1;
-      const rPad = 20;
+      const rPad = 21;
       const x1 = a.x + (dx / len) * rPad;
       const y1 = a.y + (dy / len) * rPad;
       const x2 = b.x - (dx / len) * (rPad + 4);
@@ -258,14 +272,46 @@
           x2: x2.toFixed(1),
           y2: y2.toFixed(1),
           stroke: isActive ? '#f59e0b' : 'var(--hive-fg-muted)',
-          'stroke-opacity': isActive ? '1' : '0.42',
-          'stroke-width': isActive ? '2.4' : String(Math.min(2.4, 1 + e.count * 0.25)),
+          'stroke-opacity': isActive ? '1' : '0.45',
+          'stroke-width': isActive ? '2.5' : String(Math.min(2.4, 1 + e.count * 0.25)),
           'marker-end': 'url(#hive-arrow)',
           style: isActive ? 'color:#f59e0b;' : 'color:var(--hive-fg-muted);',
         })
       );
+
+      if (e.count > 1 || isActive) {
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2;
+        edgeLabelsGroup.appendChild(
+          svgEl('rect', {
+            x: (mx - 11).toFixed(1),
+            y: (my - 7).toFixed(1),
+            width: '22',
+            height: '14',
+            rx: '7',
+            fill: 'var(--hive-surface)',
+            stroke: isActive ? '#f59e0b' : 'var(--hive-border)',
+            'stroke-width': '1',
+          })
+        );
+        edgeLabelsGroup.appendChild(
+          svgEl(
+            'text',
+            {
+              x: mx.toFixed(1),
+              y: (my + 3).toFixed(1),
+              'text-anchor': 'middle',
+              fill: isActive ? '#f59e0b' : 'var(--hive-fg-muted)',
+              'font-size': '8.5',
+              'font-weight': '700',
+            },
+            `×${e.count}`
+          )
+        );
+      }
     }
     svg.appendChild(edgeGroup);
+    svg.appendChild(edgeLabelsGroup);
 
     const nodeGroup = svgEl('g');
     for (const [name, p] of pos.entries()) {
@@ -277,20 +323,28 @@
         svgEl('circle', {
           cx: p.x.toFixed(1),
           cy: p.y.toFixed(1),
-          r: isSpeaker ? '16' : '13',
-          fill: 'var(--hive-bg)',
+          r: isSpeaker ? '19' : '16.5',
+          fill: 'var(--hive-surface)',
           stroke: isSpeaker ? '#f59e0b' : col,
           'stroke-width': isSpeaker ? '3' : '2',
         })
       );
-      g.appendChild(
-        svgEl('circle', {
-          cx: p.x.toFixed(1),
-          cy: p.y.toFixed(1),
-          r: '4',
-          fill: col,
-        })
-      );
+
+      const beeUrl = HiveCanvas?.getBeeAvatarDataUrl?.(p.member, 38);
+      if (beeUrl) {
+        g.appendChild(
+          svgEl('image', {
+            href: beeUrl,
+            x: (p.x - 14).toFixed(1),
+            y: (p.y - 14).toFixed(1),
+            width: '28',
+            height: '28',
+            'clip-path': `url(#${clipIdByName.get(name)})`,
+            style: 'image-rendering:pixelated;',
+          })
+        );
+      }
+
       const isTopLead = p.member.role === 'coordinator' || p.y < 80;
       const lbl = name.length > 13 ? `${name.slice(0, 12)}…` : name;
       g.appendChild(
@@ -298,7 +352,7 @@
           'text',
           {
             x: p.x.toFixed(1),
-            y: (isTopLead ? p.y - 22 : p.y + 26).toFixed(1),
+            y: (isTopLead ? p.y - 25 : p.y + 30).toFixed(1),
             'text-anchor': 'middle',
             fill: 'var(--hive-fg)',
             'font-size': '10',
@@ -379,7 +433,6 @@
     );
     container.appendChild(svgWrap);
 
-    // 2. Time-Travel Replay Controls
     const slider = el('input', {
       type: 'range',
       className: 'hive-range',
