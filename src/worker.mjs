@@ -43,6 +43,7 @@ export default function activate(orca) {
   let disposed = false;
   let lastStatusSig = '';
   let lastContextSig = '';
+  let stickyAutoSessionId = null;
   const scanCache = new Map();
   const disposables = [];
 
@@ -106,13 +107,18 @@ export default function activate(orca) {
     const candidates = agents.filter((a) => typeof a?.sessionId === 'string' && a.sessionId);
     if (candidates.length === 0) return empty;
 
-    // Prefer Antigravity agents, and working agents above idle ones.
+    // Prefer Antigravity agents, then working agents, with deterministic tie-breaking.
     candidates.sort((a, b) => {
       const aAgy = a.agent === 'antigravity' ? 2 : 0;
       const bAgy = b.agent === 'antigravity' ? 2 : 0;
       const aWork = a.state === 'working' ? 1 : 0;
       const bWork = b.state === 'working' ? 1 : 0;
-      return bAgy + bWork - (aAgy + aWork);
+      const scoreDiff = bAgy + bWork - (aAgy + aWork);
+      if (scoreDiff !== 0) return scoreDiff;
+      const aStarted = typeof a.stateStartedAt === 'number' ? a.stateStartedAt : 0;
+      const bStarted = typeof b.stateStartedAt === 'number' ? b.stateStartedAt : 0;
+      if (bStarted !== aStarted) return bStarted - aStarted;
+      return String(a.sessionId).localeCompare(String(b.sessionId));
     });
 
     const prioritized = [
@@ -142,15 +148,40 @@ export default function activate(orca) {
     return empty;
   }
 
-  function pickDefaultSession(sessions, matchedId) {
-    return (
-      (matchedId && sessions.find((s) => s.id === matchedId)) ||
+  function isOrcaSource(session) {
+    return typeof session?.sourceLabel === 'string' && session.sourceLabel.startsWith('orca');
+  }
+
+  function pickDefaultSession(sessions, matchedId, preferredStickyId = '') {
+    if (matchedId) {
+      const matched = sessions.find((s) => s.id === matchedId);
+      if (matched) {
+        stickyAutoSessionId = matched.id;
+        return matched;
+      }
+    }
+
+    // Keep auto mode sticky to the currently viewed session when no focused workspace
+    // session matched, avoiding constant jumps between concurrent background swarms.
+    const stickCandidateId = preferredStickyId || stickyAutoSessionId;
+    if (stickCandidateId) {
+      const sticky = sessions.find((s) => s.id === stickCandidateId);
+      if (sticky) {
+        stickyAutoSessionId = sticky.id;
+        return sticky;
+      }
+    }
+
+    const picked =
+      sessions.find((s) => s.kind === 'swarm' && s.active && isOrcaSource(s)) ||
       sessions.find((s) => s.kind === 'swarm' && s.active) ||
+      sessions.find((s) => s.kind === 'swarm' && isOrcaSource(s)) ||
       sessions.find((s) => s.kind === 'swarm') ||
       sessions.find((s) => s.active) ||
       sessions[0] ||
-      null
-    );
+      null;
+    stickyAutoSessionId = picked?.id || null;
+    return picked;
   }
 
   function findSession(sessions, input) {
@@ -265,10 +296,12 @@ export default function activate(orca) {
         const sessions = await readSessions(false);
         const ctx = await resolveActiveContext(sessions);
         const requested = input && typeof input === 'object' ? input : {};
+        const preferredStickyId =
+          typeof requested.currentSessionId === 'string' ? requested.currentSessionId.trim() : '';
         const target =
           requested.sessionId || requested.conversationId
             ? findSession(sessions, requested)
-            : pickDefaultSession(sessions, ctx.matchedSessionId);
+            : pickDefaultSession(sessions, ctx.matchedSessionId, preferredStickyId);
 
         if (!target) {
           return {

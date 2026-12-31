@@ -324,6 +324,49 @@ describe('scanner & parser clean-room suite', () => {
     const bytes = Buffer.byteLength(JSON.stringify(snap), 'utf8');
     assert.ok(bytes <= MAX_SNAPSHOT_BYTES, `expected ${bytes} <= ${MAX_SNAPSHOT_BYTES}`);
   });
+
+  test('avoids quota_429 and parked-stall false positives and clears recovered board alerts', () => {
+    const swarmId = '77777777-1111-2222-3333-444444444444';
+    const workerCid = '88888888-1111-2222-3333-444444444444';
+    const { swarmDir, logsDir } = makeSessionDirs(swarmId, true);
+    const w = makeSessionDirs(workerCid, false);
+    const nowIso = new Date().toISOString();
+    const oldIso = new Date(Date.now() - 25 * 60 * 1000).toISOString();
+
+    writeJson(join(swarmDir, 'members.json'), {
+      title: 'Rate Limit Feature Build',
+      members: {
+        coordinator: {
+          conversation_id: swarmId,
+          role: 'coordinator',
+          phase: 'RUNNING',
+          wake_mode: 'mentions',
+          wait_since: oldIso,
+        },
+        backend: { conversation_id: workerCid, role: 'worker', phase: 'RUNNING', wake_mode: 'working' },
+      },
+    });
+    writeJsonl(join(swarmDir, 'board.jsonl'), [
+      { seq: 1, agent: 'coordinator', text: '@backend Implement basic rate_limit and rate limit config on line 429', time: nowIso },
+      { seq: 2, agent: 'backend', text: 'Hit HTTP 429 RESOURCE_EXHAUSTED temporarily', time: nowIso },
+      { seq: 3, agent: 'backend', text: '[progress] Retry succeeded, rate_limit tests green', time: nowIso },
+    ]);
+    writeJsonl(join(logsDir, 'transcript.jsonl'), [
+      { step_index: 0, type: 'SYSTEM_MESSAGE', created_at: oldIso, content: 'The following is a <SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-31T00:00:00Z sender=user content=Add rate limit middleware' },
+      { step_index: 1, type: 'GENERIC', created_at: oldIso, content: 'read_file output: const QUOTA_RE = /RESOURCE_EXHAUSTED|429/;' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', created_at: oldIso, thinking: 'Reviewing rate_limit module', tool_calls: [{ name: 'read_file', args: { Path: '/repo/rate_limit.py' } }] },
+    ]);
+    writeJsonl(join(w.logsDir, 'transcript.jsonl'), [
+      { step_index: 0, type: 'GENERIC', created_at: nowIso, content: 'grep output: rate_limit_per_min = 20 # line 429 RESOURCE_EXHAUSTED' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', created_at: nowIso, thinking: 'Updated rate_limit logic cleanly', tool_calls: [{ name: 'edit_file', args: { Path: '/repo/rate_limit.py' } }] },
+    ]);
+
+    const sessions = scanSessions({ roots: discoverBrainRoots('', [brainRoot]) });
+    const snap = buildSessionSnapshot(sessions[0]);
+    assert.equal(snap.alerts.length, 0);
+    assert.equal(snap.members.find((m) => m.name === 'coordinator').state, 'waiting');
+    assert.notEqual(snap.members.find((m) => m.name === 'backend').state, 'quota');
+  });
 });
 
 describe('worker RPC, auto-match & GIF89a encoder', () => {
@@ -404,6 +447,53 @@ describe('worker RPC, auto-match & GIF89a encoder', () => {
     assert.equal(readRawSessionFiles(null).ok, false);
 
     assert.equal(w.refusals.length, 0);
+    await w.deactivate();
+  });
+
+  test('keeps auto mode sticky across concurrent active swarms until focused workspace matches another session', async () => {
+    const swarmA = '44444444-aaaa-bbbb-cccc-111111111111';
+    const swarmB = '55555555-aaaa-bbbb-cccc-222222222222';
+    const dirA = makeSessionDirs(swarmA, true);
+    const dirB = makeSessionDirs(swarmB, true);
+    const nowIso = new Date().toISOString();
+
+    writeJson(join(dirA.swarmDir, 'members.json'), {
+      title: 'Swarm Alpha',
+      members: { coordinator: { conversation_id: swarmA, role: 'coordinator', phase: 'RUNNING', wake_mode: 'working' } },
+    });
+    writeJson(join(dirB.swarmDir, 'members.json'), {
+      title: 'Swarm Beta',
+      members: { coordinator: { conversation_id: swarmB, role: 'coordinator', phase: 'RUNNING', wake_mode: 'working' } },
+    });
+
+    const host = mockHost({
+      settings: {
+        includeSubagents: true,
+        showRawTab: false,
+        language: 'en',
+        extraBrainDirs: brainRoot,
+      },
+      results: {
+        'agents.list': { agents: [] },
+        'statusBar.update': { ok: true },
+      },
+    });
+
+    const w = await mountWorker(workerMod, { host });
+
+    // Panel reports viewing swarmA while in auto mode with no focused workspace match.
+    const r1 = await w.request('hive.snapshot', { currentSessionId: swarmA });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.session.id, swarmA);
+
+    // Even after swarmB gets fresh board activity, auto mode stays sticky on swarmA.
+    writeJsonl(join(dirB.swarmDir, 'board.jsonl'), [
+      { seq: 1, agent: 'coordinator', text: 'Fresh activity in Beta', time: nowIso },
+    ]);
+    const r2 = await w.request('hive.snapshot', { currentSessionId: swarmA });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.session.id, swarmA);
+
     await w.deactivate();
   });
 
