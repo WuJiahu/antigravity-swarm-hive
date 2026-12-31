@@ -454,14 +454,22 @@
     }
   }
 
+  let snapshotReqSeq = 0;
+
   async function refreshSnapshot() {
+    const reqSeq = ++snapshotReqSeq;
     try {
-      const input = appState.selection === 'auto' ? {} : { sessionId: appState.selection };
+      const input =
+        appState.selection === 'auto'
+          ? { currentSessionId: appState.snapshot?.meta?.id || '' }
+          : { sessionId: appState.selection };
       const res = await request('hive.snapshot', input);
+      if (reqSeq !== snapshotReqSeq) return;
       applySettings(res?.settings);
       if (res?.matchedSessionId !== undefined) appState.matchedSessionId = res.matchedSessionId;
       appState.snapshot = res?.ok ? res.snapshot : null;
     } catch {
+      if (reqSeq !== snapshotReqSeq) return;
       appState.snapshot = null;
     }
     renderAll();

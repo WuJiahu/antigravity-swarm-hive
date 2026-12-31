@@ -34,7 +34,9 @@ const EDIT_TOOLS = new Set([
   'multi_replace_file_content',
 ]);
 
-const QUOTA_RE = /RESOURCE_EXHAUSTED|quota exceeded|rate.?limit|\b429\b/i;
+const QUOTA_RE =
+  /RESOURCE_EXHAUSTED|quota\s+exceeded|rate[\s-]limit(?:ed|\s+exceeded|\s+reached|\s+hit)|\b(?:http|status|error|code)\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b/i;
+const PEER_MESSAGE_ENVELOPE_RE = /^\s*(?:The following is a <SYSTEM_MESSAGE>|\[Message\]\s+timestamp=)/i;
 const MENTION_RE = /(?:^|[^a-zA-Z0-9_-])@([a-zA-Z0-9_-]+)/g;
 const REF_SEQ_RE = /(?:^|[^a-zA-Z0-9_])#(\d+)\b/g;
 const INLINE_TAG_RE = /^\s*\[([a-zA-Z0-9_-]{2,24})\]/;
@@ -320,7 +322,16 @@ function summarizeTranscriptFile(brainRoot, conversationId, limit = 25, maxBytes
     const contentStr = typeof rec.content === 'string' ? rec.content : '';
     const thinkingStr = typeof rec.thinking === 'string' ? rec.thinking : '';
 
-    if (QUOTA_RE.test(contentStr) || QUOTA_RE.test(thinkingStr)) {
+    const isSystemRuntimeError =
+      rec.type === 'SYSTEM_MESSAGE' &&
+      !PEER_MESSAGE_ENVELOPE_RE.test(contentStr) &&
+      QUOTA_RE.test(contentStr);
+    const isPlannerQuotaError =
+      rec.type === 'PLANNER_RESPONSE' &&
+      toolNames.length === 0 &&
+      (QUOTA_RE.test(contentStr) || QUOTA_RE.test(thinkingStr));
+
+    if (isSystemRuntimeError || isPlannerQuotaError) {
       quotaError = true;
     } else if (rec.type === 'PLANNER_RESPONSE') {
       // Clear stale quota flag if subsequent planner steps succeed cleanly.
@@ -621,7 +632,7 @@ function buildSwarmSnapshot(sessionEntry) {
   const memberPostCounts = new Map();
   const memberDoneSeq = new Map();
   const memberLastMsgSeq = new Map();
-  const memberBoardQuota = new Set();
+  const memberBoardQuota = new Map();
   const memberBoardStall = new Map();
 
   for (let idx = 0; idx < boardLines.length; idx += 1) {
@@ -631,6 +642,7 @@ function buildSwarmSnapshot(sessionEntry) {
     const from = String(rawMsg.agent || 'system');
     const text = String(rawMsg.text || '');
     const time = typeof rawMsg.time === 'string' ? rawMsg.time : '';
+    const timeMs = toTimestampMs(time) || 0;
     const to = parseBoardMentions(text);
     const channel = detectMessageChannel(rawMsg);
     const refs = parseSeqRefs(text);
@@ -645,16 +657,22 @@ function buildSwarmSnapshot(sessionEntry) {
 
     if (/^\s*\[done\]/i.test(text) || channel === 'done') {
       memberDoneSeq.set(from, seq);
+      memberBoardQuota.delete(from);
     }
     if (QUOTA_RE.test(text)) {
-      memberBoardQuota.add(from);
-      for (const target of to) {
-        if (target !== 'all') memberBoardQuota.add(target);
+      const rec = { seq, timeMs };
+      memberBoardQuota.set(from, rec);
+      const nonAllTargets = to.filter((target) => target !== 'all');
+      if (nonAllTargets.length === 1 && (from === 'monitor' || from === 'coordinator')) {
+        memberBoardQuota.set(nonAllTargets[0], rec);
       }
+    } else {
+      // Clear stale board quota flag once the member posts a normal follow-up message.
+      memberBoardQuota.delete(from);
     }
     if (/\[stall\]/i.test(text) || channel === 'stall') {
       for (const target of to) {
-        if (target !== 'all') memberBoardStall.set(target, toTimestampMs(time) || now);
+        if (target !== 'all') memberBoardStall.set(target, timeMs || now);
       }
     }
 
@@ -712,12 +730,23 @@ function buildSwarmSnapshot(sessionEntry) {
 
     const lastActivityMs = Math.max(tx?.lastActivityMs || 0, toTimestampMs(info.wait_since));
     const isRunningPhase = info.phase === 'RUNNING' || info.desired_state === 'RUNNING';
-    const hasQuota = Boolean(tx?.quotaError || memberBoardQuota.has(name));
+    const boardQuota = memberBoardQuota.get(name);
+    const boardQuotaActive = Boolean(
+      boardQuota &&
+        !(
+          !tx?.quotaError &&
+          tx?.lastActivityMs &&
+          boardQuota.timeMs > 0 &&
+          tx.lastActivityMs > boardQuota.timeMs + 5000
+        )
+    );
+    const hasQuota = Boolean(tx?.quotaError || boardQuotaActive);
     const stallMsgMs = memberBoardStall.get(name) || 0;
+    const isActivelyWorking = info.wake_mode === 'working';
     const isStalled =
       !killed &&
       isRunningPhase &&
-      ((lastActivityMs > 0 && now - lastActivityMs > STALL_THRESHOLD_MS) ||
+      ((isActivelyWorking && lastActivityMs > 0 && now - lastActivityMs > STALL_THRESHOLD_MS) ||
         (stallMsgMs > 0 && stallMsgMs >= lastActivityMs));
     const hasDoneMsg = memberDoneSeq.has(name);
 
