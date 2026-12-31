@@ -2,9 +2,11 @@
  * Clean-room local Antigravity brain scanner and safe frame resolver.
  *
  * Strictly read-only: discovers local Antigravity brain directories under
- * `~/.gemini/<profile>/brain` (and optional user-configured directories),
- * indexes both native `/swarm` sessions and `invoke_subagent` sessions, and
- * validates screenshot/frame file paths against directory-containment rules.
+ * `~/.gemini/<profile>/brain`, Orca managed `agy-sessions/<slot>/brain`
+ * (and legacy `antigravity-acp/brain`), plus optional user-configured
+ * directories; indexes both native `/swarm` sessions and `invoke_subagent`
+ * sessions; and validates screenshot/frame file paths against
+ * directory-containment rules.
  */
 import {
   existsSync,
@@ -28,8 +30,12 @@ export const FRAME_MIME_BY_EXT = Object.freeze({
 });
 
 const SUBAGENT_CID_RE = /"conversationId"\s*:\s*"([0-9a-f-]{8,})"/gi;
+const ORCA_SLOT_HASH_RE = /^[0-9a-f]{16,}$/i;
 const MAX_INDEX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
 const ACTIVE_WINDOW_MS = 90 * 1000;
+const ROOT_DIR_REVALIDATE_MS = 15 * 1000;
+const COLD_SESSION_AGE_MS = 10 * 60 * 1000;
+const COLD_SESSION_REVALIDATE_MS = 15 * 1000;
 
 function safeStat(filePath) {
   try {
@@ -70,14 +76,57 @@ function isContained(targetReal, rootReal) {
   return targetReal.startsWith(prefix);
 }
 
-function expandHome(rawPath) {
+function expandHome(rawPath, homeDir = homedir()) {
   const trimmed = String(rawPath || '').trim();
   if (!trimmed) return '';
-  if (trimmed === '~') return homedir();
+  if (trimmed === '~') return homeDir;
   if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-    return join(homedir(), trimmed.slice(2));
+    return join(homeDir, trimmed.slice(2));
   }
   return trimmed;
+}
+
+function isOrcaSessionsDir(dirPath) {
+  return basename(dirPath).toLowerCase() === 'agy-sessions';
+}
+
+function formatOrcaSlotLabel(slotName, hashLen = 8) {
+  const clean = String(slotName || '').trim();
+  if (!clean) return 'orca';
+  if (ORCA_SLOT_HASH_RE.test(clean)) {
+    return `orca:${clean.slice(0, hashLen).toLowerCase()}`;
+  }
+  return `orca:${clean}`;
+}
+
+function getDefaultOrcaDataDirs(homeDir, platform, env) {
+  if (platform === 'win32') {
+    const appData = env?.APPDATA || join(homeDir, 'AppData', 'Roaming');
+    return [join(appData, 'orca')];
+  }
+  if (platform === 'darwin') {
+    return [join(homeDir, 'Library', 'Application Support', 'orca')];
+  }
+  const xdgConfig = env?.XDG_CONFIG_HOME || join(homeDir, '.config');
+  return [join(xdgConfig, 'orca')];
+}
+
+function collectContainerBrains(containerDir, candidates) {
+  const fromOrcaSessions = isOrcaSessionsDir(containerDir);
+  let added = 0;
+  for (const entry of safeReaddir(containerDir)) {
+    if (!entry.isDirectory()) continue;
+    const nestedBrain = join(containerDir, entry.name, 'brain');
+    const st = safeStat(nestedBrain);
+    if (!st?.isDirectory()) continue;
+    candidates.push({
+      dir: nestedBrain,
+      label: fromOrcaSessions ? formatOrcaSlotLabel(entry.name) : entry.name,
+      orcaSlot: fromOrcaSessions ? entry.name : '',
+    });
+    added += 1;
+  }
+  return added;
 }
 
 /**
@@ -112,68 +161,120 @@ function cleanTitleText(raw) {
 /**
  * Discover readable local Antigravity brain directories.
  *
- * @param {string} [extraDirsCsv] Comma-separated user-configured data or brain directories.
+ * @param {string} [extraDirsCsv] Comma-separated user-configured data, container, or brain directories.
  * @param {string[]} [defaultRoots] Optional explicit list of brain root directories (mainly for tests).
+ * @param {{ homeDir?: string, platform?: string, env?: Record<string, string | undefined> }} [envOptions]
  * @returns {{ rootDir: string, sourceLabel: string }[]}
  */
-export function discoverBrainRoots(extraDirsCsv = '', defaultRoots) {
+export function discoverBrainRoots(extraDirsCsv = '', defaultRoots, envOptions = {}) {
+  const homeDir = envOptions?.homeDir || homedir();
+  const platform = envOptions?.platform || process.platform;
+  const env = envOptions?.env || process.env;
   const candidates = [];
 
   if (Array.isArray(defaultRoots)) {
     for (const item of defaultRoots) {
       if (!item) continue;
       if (typeof item === 'string') {
-        candidates.push({ dir: item, label: basename(dirnameOrSelf(item)) });
+        candidates.push({ dir: item, label: basename(dirnameOrSelf(item)), orcaSlot: '' });
       } else if (item.rootDir) {
-        candidates.push({ dir: item.rootDir, label: item.sourceLabel || basename(item.rootDir) });
+        candidates.push({
+          dir: item.rootDir,
+          label: item.sourceLabel || basename(item.rootDir),
+          orcaSlot: '',
+        });
       }
     }
   } else {
-    const geminiRoot = join(homedir(), '.gemini');
+    const geminiRoot = join(homeDir, '.gemini');
     for (const entry of safeReaddir(geminiRoot)) {
       if (!entry.isDirectory()) continue;
       if (entry.name === 'brain') {
-        candidates.push({ dir: join(geminiRoot, 'brain'), label: 'gemini' });
+        candidates.push({ dir: join(geminiRoot, 'brain'), label: 'gemini', orcaSlot: '' });
         continue;
       }
       const nestedBrain = join(geminiRoot, entry.name, 'brain');
       const st = safeStat(nestedBrain);
       if (st?.isDirectory()) {
-        candidates.push({ dir: nestedBrain, label: entry.name });
+        candidates.push({ dir: nestedBrain, label: entry.name, orcaSlot: '' });
+      }
+    }
+
+    for (const orcaDir of getDefaultOrcaDataDirs(homeDir, platform, env)) {
+      collectContainerBrains(join(orcaDir, 'agy-sessions'), candidates);
+      const acpBrain = join(orcaDir, 'antigravity-acp', 'brain');
+      if (safeStat(acpBrain)?.isDirectory()) {
+        candidates.push({ dir: acpBrain, label: 'orca-acp', orcaSlot: '' });
       }
     }
   }
 
   if (typeof extraDirsCsv === 'string' && extraDirsCsv.trim()) {
     for (const part of extraDirsCsv.split(',')) {
-      const expanded = expandHome(part);
+      const expanded = expandHome(part, homeDir);
       if (!expanded) continue;
       const abs = resolvePath(expanded);
       const nested = join(abs, 'brain');
       const nestedStat = safeStat(nested);
       if (nestedStat?.isDirectory()) {
-        candidates.push({ dir: nested, label: basename(abs) || 'custom' });
+        const parentDir = resolvePath(abs, '..');
+        const fromOrcaSessions = isOrcaSessionsDir(parentDir);
+        const slot = basename(abs);
+        candidates.push({
+          dir: nested,
+          label: fromOrcaSessions ? formatOrcaSlotLabel(slot) : slot || 'custom',
+          orcaSlot: fromOrcaSessions ? slot : '',
+        });
         continue;
       }
       const selfStat = safeStat(abs);
       if (selfStat?.isDirectory()) {
-        const lbl = basename(abs) === 'brain' ? basename(resolvePath(abs, '..')) : basename(abs);
-        candidates.push({ dir: abs, label: lbl || 'custom' });
+        if (basename(abs) === 'brain') {
+          const parentDir = resolvePath(abs, '..');
+          const grandDir = resolvePath(parentDir, '..');
+          const fromOrcaSessions = isOrcaSessionsDir(grandDir);
+          const slot = basename(parentDir);
+          candidates.push({
+            dir: abs,
+            label: fromOrcaSessions ? formatOrcaSlotLabel(slot) : slot || 'custom',
+            orcaSlot: fromOrcaSessions ? slot : '',
+          });
+          continue;
+        }
+        // Expand 1-level container directories such as `<orca>/agy-sessions` or `~/.gemini`.
+        const expandedCount = collectContainerBrains(abs, candidates);
+        if (expandedCount > 0) continue;
+        candidates.push({ dir: abs, label: basename(abs) || 'custom', orcaSlot: '' });
       }
     }
   }
 
   const seen = new Set();
-  const out = [];
+  const resolved = [];
   for (const item of candidates) {
     const real = safeRealpath(item.dir);
     if (!real || seen.has(real)) continue;
     const st = safeStat(real);
     if (!st?.isDirectory()) continue;
     seen.add(real);
-    out.push({ rootDir: real, sourceLabel: item.label || 'local' });
+    resolved.push({
+      rootDir: real,
+      sourceLabel: item.label || 'local',
+      orcaSlot: item.orcaSlot || '',
+    });
   }
-  return out;
+
+  // Disambiguate shortened Orca hash labels if two distinct slots share the same 8-char prefix.
+  const labelCounts = new Map();
+  for (const item of resolved) {
+    labelCounts.set(item.sourceLabel, (labelCounts.get(item.sourceLabel) || 0) + 1);
+  }
+  return resolved.map((item) => {
+    if (item.orcaSlot && labelCounts.get(item.sourceLabel) > 1) {
+      return { rootDir: item.rootDir, sourceLabel: formatOrcaSlotLabel(item.orcaSlot, 12) };
+    }
+    return { rootDir: item.rootDir, sourceLabel: item.sourceLabel };
+  });
 }
 
 function dirnameOrSelf(p) {
@@ -287,14 +388,62 @@ export function scanSessions({
     cache.set('transcriptIndex', transcriptCache);
   }
 
+  let rootDirCache = cache.get('rootDirIndex');
+  if (!(rootDirCache instanceof Map)) {
+    rootDirCache = new Map();
+    cache.set('rootDirIndex', rootDirCache);
+  }
+
+  let swarmMetaCache = cache.get('swarmMetaIndex');
+  if (!(swarmMetaCache instanceof Map)) {
+    swarmMetaCache = new Map();
+    cache.set('swarmMetaIndex', swarmMetaCache);
+  }
+
+  const coldCacheKey = `coldConvIndex:${includeSubagents ? '1' : '0'}`;
+  let coldConvCache = cache.get(coldCacheKey);
+  if (!(coldConvCache instanceof Map)) {
+    coldConvCache = new Map();
+    cache.set(coldCacheKey, coldConvCache);
+  }
+
   const rawEntries = [];
   const knownChildIds = new Set();
 
   for (const root of rootList) {
-    for (const dirEnt of safeReaddir(root.rootDir)) {
-      if (!dirEnt.isDirectory() || !UUID_DIR_RE.test(dirEnt.name)) continue;
-      const convId = dirEnt.name;
+    const rootStat = safeStat(root.rootDir);
+    if (!rootStat?.isDirectory()) continue;
+
+    const cachedRoot = rootDirCache.get(root.rootDir);
+    let convIds;
+    if (
+      cachedRoot &&
+      cachedRoot.mtimeMs === rootStat.mtimeMs &&
+      ttlMs > 0 &&
+      now - cachedRoot.checkedAt < ROOT_DIR_REVALIDATE_MS
+    ) {
+      convIds = cachedRoot.convIds;
+    } else {
+      convIds = [];
+      for (const dirEnt of safeReaddir(root.rootDir)) {
+        if (dirEnt.isDirectory() && UUID_DIR_RE.test(dirEnt.name)) {
+          convIds.push(dirEnt.name);
+        }
+      }
+      rootDirCache.set(root.rootDir, { mtimeMs: rootStat.mtimeMs, checkedAt: now, convIds });
+    }
+
+    for (const convId of convIds) {
       const sessionDir = join(root.rootDir, convId);
+      const coldRec = coldConvCache.get(sessionDir);
+      if (
+        coldRec &&
+        ttlMs > 0 &&
+        now - coldRec.checkedAt < COLD_SESSION_REVALIDATE_MS
+      ) {
+        continue;
+      }
+
       const sysDir = join(sessionDir, '.system_generated');
       const swarmDir = join(sysDir, 'swarm');
       const membersPath = join(swarmDir, 'members.json');
@@ -302,8 +451,34 @@ export function scanSessions({
 
       const membersStat = safeStat(membersPath);
       if (membersStat?.isFile()) {
-        const membersDoc = safeReadJson(membersPath) || {};
-        const swarmMeta = safeReadJson(join(swarmDir, 'swarm.json')) || {};
+        coldConvCache.delete(sessionDir);
+        const swarmMetaPath = join(swarmDir, 'swarm.json');
+        const swarmMetaStat = safeStat(swarmMetaPath);
+        const cachedMeta = swarmMetaCache.get(membersPath);
+        let membersDoc;
+        let swarmMeta;
+        if (
+          cachedMeta &&
+          cachedMeta.membersMtimeMs === membersStat.mtimeMs &&
+          cachedMeta.membersSize === membersStat.size &&
+          cachedMeta.swarmMetaMtimeMs === (swarmMetaStat?.mtimeMs || 0) &&
+          cachedMeta.swarmMetaSize === (swarmMetaStat?.size || 0)
+        ) {
+          membersDoc = cachedMeta.membersDoc;
+          swarmMeta = cachedMeta.swarmMeta;
+        } else {
+          membersDoc = safeReadJson(membersPath) || {};
+          swarmMeta = swarmMetaStat?.isFile() ? safeReadJson(swarmMetaPath) || {} : {};
+          swarmMetaCache.set(membersPath, {
+            membersMtimeMs: membersStat.mtimeMs,
+            membersSize: membersStat.size,
+            swarmMetaMtimeMs: swarmMetaStat?.mtimeMs || 0,
+            swarmMetaSize: swarmMetaStat?.size || 0,
+            membersDoc,
+            swarmMeta,
+          });
+        }
+
         const boardStat = safeStat(join(swarmDir, 'board.jsonl'));
         const planStat = safeStat(join(swarmDir, 'plan.json'));
         const txStat = safeStat(transcriptPath);
@@ -353,6 +528,7 @@ export function scanSessions({
       if (includeSubagents) {
         const subInfo = indexTranscriptSubagents(transcriptPath, transcriptCache);
         if (subInfo?.hasSubagents) {
+          coldConvCache.delete(sessionDir);
           for (const cid of subInfo.childIds) {
             if (cid !== convId) knownChildIds.add(cid);
           }
@@ -372,6 +548,18 @@ export function scanSessions({
             active: now - subInfo.updatedMs < ACTIVE_WINDOW_MS,
             childConversationIds: subInfo.childIds,
           });
+          continue;
+        }
+        const lastTouchedMs = subInfo?.updatedMs ?? safeStat(sessionDir)?.mtimeMs ?? 0;
+        if (lastTouchedMs > 0 && now - lastTouchedMs > COLD_SESSION_AGE_MS) {
+          coldConvCache.set(sessionDir, { checkedAt: now });
+        } else {
+          coldConvCache.delete(sessionDir);
+        }
+      } else {
+        const sessionMtimeMs = safeStat(sessionDir)?.mtimeMs ?? 0;
+        if (sessionMtimeMs > 0 && now - sessionMtimeMs > COLD_SESSION_AGE_MS) {
+          coldConvCache.set(sessionDir, { checkedAt: now });
         }
       }
     }
