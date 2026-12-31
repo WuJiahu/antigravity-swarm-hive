@@ -287,7 +287,16 @@ describe('scanner & parser clean-room suite', () => {
     writeFileSync(join(swarmDir, 'frames', 'bad.txt'), 'not an image');
     writeFileSync(join(swarmDir, 'frames', 'huge.png'), Buffer.alloc(700 * 1024, 1));
     writeFileSync(join(outsideDir, 'secret.png'), VALID_PNG_1X1);
-    symlinkSync(join(outsideDir, 'secret.png'), join(swarmDir, 'frames', 'escape.png'));
+
+    let symlinkCreated = false;
+    try {
+      symlinkSync(join(outsideDir, 'secret.png'), join(swarmDir, 'frames', 'escape.png'));
+      symlinkCreated = true;
+    } catch (err) {
+      if (process.platform !== 'win32' || (err?.code !== 'EPERM' && err?.code !== 'EACCES')) {
+        throw err;
+      }
+    }
 
     const ok = resolveSafeFramePath(session, 'ok.png');
     assert.equal(ok.ok, true);
@@ -296,7 +305,9 @@ describe('scanner & parser clean-room suite', () => {
     assert.equal(resolveSafeFramePath(session, '../secret.png').error, 'path_traversal_rejected');
     assert.equal(resolveSafeFramePath(session, 'bad.txt').error, 'unsupported_extension');
     assert.equal(resolveSafeFramePath(session, 'huge.png').error, 'file_too_large');
-    assert.equal(resolveSafeFramePath(session, 'escape.png').error, 'outside_allowed_root');
+    if (symlinkCreated) {
+      assert.equal(resolveSafeFramePath(session, 'escape.png').error, 'outside_allowed_root');
+    }
     assert.equal(resolveSafeFramePath(session, join(outsideDir, 'secret.png')).error, 'outside_allowed_root');
   });
 
@@ -323,6 +334,99 @@ describe('scanner & parser clean-room suite', () => {
     const snap = buildSessionSnapshot(sessions[0]);
     const bytes = Buffer.byteLength(JSON.stringify(snap), 'utf8');
     assert.ok(bytes <= MAX_SNAPSHOT_BYTES, `expected ${bytes} <= ${MAX_SNAPSHOT_BYTES}`);
+  });
+
+  test('auto-discovers Orca agy-sessions slots across platforms with concise source labels and disambiguates collisions', () => {
+    const fakeHome = join(tmpRoot, 'fake-home');
+    const winAppData = join(tmpRoot, 'win-roaming');
+    const slotA = 'ebb1a7eb65848cda46a083ef806a6d88';
+    const slotB = 'ebb1a7eb999900001111222233334444'; // same 8-char prefix -> disambiguated to 12 chars
+    const slotC = '22d2c173e413071fd7325f8c94151a99';
+
+    mkdirSync(join(fakeHome, '.gemini', 'antigravity', 'brain'), { recursive: true });
+    mkdirSync(join(winAppData, 'orca', 'agy-sessions', slotA, 'brain'), { recursive: true });
+    mkdirSync(join(winAppData, 'orca', 'agy-sessions', slotB, 'brain'), { recursive: true });
+    mkdirSync(join(winAppData, 'orca', 'agy-sessions', slotC, 'brain'), { recursive: true });
+    mkdirSync(join(winAppData, 'orca', 'antigravity-acp', 'brain'), { recursive: true });
+
+    const winRoots = discoverBrainRoots('', undefined, {
+      homeDir: fakeHome,
+      platform: 'win32',
+      env: { APPDATA: winAppData },
+    });
+    const labels = winRoots.map((r) => r.sourceLabel);
+    assert.ok(labels.includes('antigravity'));
+    assert.ok(labels.includes('orca-acp'));
+    assert.ok(labels.includes('orca:22d2c173'));
+    assert.ok(labels.includes('orca:ebb1a7eb6584'));
+    assert.ok(labels.includes('orca:ebb1a7eb9999'));
+
+    // macOS discovery
+    const macHome = join(tmpRoot, 'mac-home');
+    mkdirSync(
+      join(macHome, 'Library', 'Application Support', 'orca', 'agy-sessions', slotC, 'brain'),
+      { recursive: true }
+    );
+    const macRoots = discoverBrainRoots('', undefined, {
+      homeDir: macHome,
+      platform: 'darwin',
+      env: {},
+    });
+    assert.ok(macRoots.some((r) => r.sourceLabel === 'orca:22d2c173'));
+
+    // Linux discovery via XDG_CONFIG_HOME
+    const xdgDir = join(tmpRoot, 'xdg-config');
+    mkdirSync(join(xdgDir, 'orca', 'agy-sessions', slotC, 'brain'), { recursive: true });
+    const linuxRoots = discoverBrainRoots('', undefined, {
+      homeDir: fakeHome,
+      platform: 'linux',
+      env: { XDG_CONFIG_HOME: xdgDir },
+    });
+    assert.ok(linuxRoots.some((r) => r.sourceLabel === 'orca:22d2c173'));
+  });
+
+  test('expands 1-level container directories in extraBrainDirs while keeping direct and empty brain dirs working', () => {
+    const container = join(tmpRoot, 'agy-sessions');
+    const slot1 = '1111aaaa2222bbbb3333cccc4444dddd';
+    const slot2 = '5555eeee6666ffff7777aaaa8888bbbb';
+    const emptyCustom = join(tmpRoot, 'empty-custom-brain');
+    mkdirSync(join(container, slot1, 'brain'), { recursive: true });
+    mkdirSync(join(container, slot2, 'brain'), { recursive: true });
+    mkdirSync(emptyCustom, { recursive: true });
+
+    const roots = discoverBrainRoots(`${container},${emptyCustom}`, []);
+    const labels = roots.map((r) => r.sourceLabel);
+    assert.equal(roots.length, 3);
+    assert.ok(labels.includes('orca:1111aaaa'));
+    assert.ok(labels.includes('orca:5555eeee'));
+    assert.ok(labels.includes('empty-custom-brain'));
+  });
+
+  test('caches swarm metadata and root directory listings across scans and refreshes on mtime/size changes or ttlMs=0', () => {
+    const swarmId = '99999999-1111-2222-3333-444444444444';
+    const { swarmDir } = makeSessionDirs(swarmId, true);
+    const membersPath = join(swarmDir, 'members.json');
+    writeJson(membersPath, {
+      title: 'Initial Title',
+      members: { coordinator: { conversation_id: swarmId, role: 'coordinator', phase: 'RUNNING' } },
+    });
+
+    const cache = new Map();
+    const roots = discoverBrainRoots('', [brainRoot]);
+    const first = scanSessions({ roots, includeSubagents: true, cache, ttlMs: 1 });
+    assert.equal(first.length, 1);
+    assert.equal(first[0].title, 'Initial Title');
+    assert.ok(cache.get('rootDirIndex') instanceof Map);
+    assert.ok(cache.get('swarmMetaIndex') instanceof Map);
+
+    // Update members.json size/content; bypass TTL should pick up the new title immediately
+    writeJson(membersPath, {
+      title: 'Updated Swarm Title With Longer Text',
+      members: { coordinator: { conversation_id: swarmId, role: 'coordinator', phase: 'RUNNING' } },
+    });
+    const refreshed = scanSessions({ roots, includeSubagents: true, cache, ttlMs: 0 });
+    assert.equal(refreshed.length, 1);
+    assert.equal(refreshed[0].title, 'Updated Swarm Title With Longer Text');
   });
 });
 
